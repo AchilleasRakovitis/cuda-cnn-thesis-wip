@@ -39,7 +39,7 @@ Its tile hierarchy and arithmetic-intensity criterion shaped every optimized ker
   naive → shared-memory tiled → register-tiled → **outer-product**.
 - **Bit-exact correctness:** all four kernels reproduce cuDNN's output exactly, with a max abs difference
   of 0.0 over 1,835,008 outputs.
-- **A kernel designed from the hardware's numbers, not by trial and error:** the outer-product kernel reaches
+- **A kernel designed from the hardware's numbers, not by trial and error:** following Lopes's A_I ≥ A_G criterion, the outer-product kernel reaches
   arithmetic intensity 2, which matches what Turing's shared memory needs (A_G = 64 cores / 32 banks). It
   tiles output channels × positions, so no thread is idle on any layer, and it fits in 64 registers with no spills.
 - **The fastest implementation on every layer:** up to **3.2× faster** than cuDNN's implicit-GEMM baseline,
@@ -92,6 +92,9 @@ For comparison, the pinned cuDNN baseline uses only 6–15% of the GPU's peak on
 
 All four kernels use 0 register spills and match cuDNN bit for bit on all three layers.
 
+The tiled kernel uses Lopes's block tile in shared memory (T1), and the register-tiled and outer-product
+kernels add his thread tile in registers (T4). The naive kernel is a first-principles baseline that is not part of his paper.
+
 ### Key findings
 
 - **The tile must fit the layer.** Fixed square tiles left up to 94% of threads idle on the smaller layers.
@@ -122,7 +125,49 @@ Full details and analysis are in Chapter 6 of the [thesis](https://github.com/Ac
 
 Requirements: CUDA ≥ 11.5, cuDNN 9.x, cuBLAS and an NVIDIA GPU. The Makefile targets `sm_75` (Turing);
 change `-arch` for other GPUs.
-
 ```bash
 export CUDNN_PATH=/path/to/cudnn     # folder containing include/ and lib/
-#
+# CIFAR-10, binary version, extracted into ./cifar-10-batches-bin
+wget https://www.cs.toronto.edu/~kriz/cifar-10-binary.tar.gz && tar -xzf cifar-10-binary.tar.gz
+make minivgg
+./minivgg
+```
+
+With `RUN_BENCHMARK = true` in `src/main.cu` (as frozen for the thesis), the program benchmarks all seven
+implementations and writes `benchmark_results.csv`. Set it to `false` to train the network for 20 epochs.
+
+`-std=c++14` is deliberate: with CUDA 11.5 and GCC 11, `cudnn.h` fails to parse under C++17.
+
+## Repository layout
+- `src/main.cu`: network setup, training loop, benchmark entry point
+- `src/conv_kernels.cu`: the four custom convolution kernels and their verification against cuDNN
+- `src/benchmark.cu`: timing harness (CUDA events, warm-up, median/min, GFLOP/s, CSV)
+- `src/conv_layer.cu`: convolution blocks on cuDNN (conv, bias, ReLU, max-pool; forward and backward)
+- `src/fc_layer.cu`: fully-connected layers on cuBLAS (forward and backward)
+- `src/loss_layer.cu`: log-softmax + cross-entropy loss and its gradient
+- `src/gradcheck.cu`: numerical gradient check
+- `src/data_loader.cpp`: CIFAR-10 binary loader
+- `include/`: headers
+
+## Next steps
+
+The outer-product kernel covers only part of Lopes's design. Planned next:
+- `float4` vector loads, and staging several input channels per barrier pair
+- the T0 split with per-tile mutexes, and warp-level tiles
+- a sweep over larger VGG and ResNet layer shapes, timing all cuDNN algorithms
+- automatic per-layer tile selection (analytic or auto-tuned)
+- profiling with Nsight Compute
+- custom backward-pass kernels, so the network trains entirely on its own convolution code
+
+## References
+
+- P. Lopes, "Open CUDA convolution neural network inference implementation," *Cluster Computing*, 2026.
+  doi:[10.1007/s10586-025-05895-9](https://doi.org/10.1007/s10586-025-05895-9). The tile hierarchy and the
+  A_I ≥ A_G criterion come from this paper. Its reference implementation,
+  [cuDconv](https://github.com/paclopes/cuDconv) (MIT), is credited in the kernel headers.
+- S. Chetlur et al., "cuDNN: Efficient Primitives for Deep Learning," 2014.
+- A. Lavin and S. Gray, "Fast Algorithms for Convolutional Neural Networks," CVPR 2016.
+
+The code exactly as used for the thesis results is tagged
+[`v1.0-thesis`](https://github.com/AchilleasRakovitis/cuda-cnn-thesis-wip/tree/v1.0-thesis), which also
+contains the raw benchmark CSVs.
