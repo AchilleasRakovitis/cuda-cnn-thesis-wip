@@ -14,3 +14,4 @@ minivgg
 # OS
 .DS_Store
 Thumbs.db
+benchmark_results.csv
